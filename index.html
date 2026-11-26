@@ -1,0 +1,338 @@
+"""
+Loja de Mangás - site feito em Python com Flask (arquivo único).
+
+Como rodar:
+    pip install flask
+    python loja_mangas.py
+Depois abra no navegador: http://127.0.0.1:5000
+"""
+
+from flask import Flask, render_template_string, request, redirect, url_for, session, flash
+
+app = Flask(__name__)
+app.secret_key = "troque-esta-chave-em-producao"
+
+# ---------------------------------------------------------------------------
+# DADOS (lista de produtos em memória, como no seu programa de console)
+# ---------------------------------------------------------------------------
+produtos = [
+    {"id": 1, "nome": "Naruto Vol. 1", "autor": "Masashi Kishimoto", "genero": "Shonen", "preco": 29.90},
+    {"id": 2, "nome": "One Piece Vol. 1", "autor": "Eiichiro Oda", "genero": "Shonen", "preco": 32.90},
+    {"id": 3, "nome": "Berserk Vol. 1", "autor": "Kentaro Miura", "genero": "Seinen", "preco": 49.90},
+    {"id": 4, "nome": "Sailor Moon Vol. 1", "autor": "Naoko Takeuchi", "genero": "Shoujo", "preco": 34.90},
+    {"id": 5, "nome": "Death Note Vol. 1", "autor": "Tsugumi Ohba", "genero": "Suspense", "preco": 31.90},
+]
+
+
+# ---------------------------------------------------------------------------
+# FUNÇÕES AUXILIARES
+# ---------------------------------------------------------------------------
+def proximoId():
+    if not produtos:
+        return 1
+    return max(p["id"] for p in produtos) + 1
+
+
+def buscarProdutoPorId(idProduto):
+    for produto in produtos:
+        if produto["id"] == idProduto:
+            return produto
+    return None
+
+
+def buscarProdutosPorNome(texto):
+    texto = texto.strip().lower()
+    return [p for p in produtos if texto in p["nome"].lower()]
+
+
+def obterCarrinho():
+    """Carrinho guardado na sessão: {id_do_produto (str): quantidade}."""
+    return session.setdefault("carrinho", {})
+
+
+def itensDoCarrinho():
+    itens = []
+    total = 0.0
+    for idTexto, quantidade in obterCarrinho().items():
+        produto = buscarProdutoPorId(int(idTexto))
+        if produto:
+            subtotal = produto["preco"] * quantidade
+            total += subtotal
+            itens.append({"produto": produto, "quantidade": quantidade, "subtotal": subtotal})
+    return itens, total
+
+
+@app.template_filter("brl")
+def formatarReal(valor):
+    return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+@app.context_processor
+def injetarContexto():
+    quantidadeCarrinho = sum(obterCarrinho().values())
+    return {"qtdCarrinho": quantidadeCarrinho, "qtdProdutos": len(produtos)}
+
+
+# ---------------------------------------------------------------------------
+# TEMPLATES (HTML dentro do próprio .py)
+# ---------------------------------------------------------------------------
+BASE = """
+<!doctype html>
+<html lang="pt-br">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ titulo }} | Manga Shop</title>
+<style>
+  :root { --vermelho:#d62839; --escuro:#1b1b2f; --claro:#f6f4f0; --cinza:#6b6b7b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:Segoe UI, Arial, sans-serif; background:var(--claro); color:var(--escuro); }
+  header { background:var(--escuro); color:#fff; padding:14px 24px; display:flex;
+           flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+  header a { color:#fff; text-decoration:none; margin-left:18px; }
+  header .logo { font-size:1.4rem; font-weight:700; margin:0; }
+  header .logo span { color:var(--vermelho); }
+  main { max-width:1000px; margin:24px auto; padding:0 16px; }
+  .busca { display:flex; gap:8px; margin-bottom:20px; }
+  input, select { padding:10px; border:1px solid #ccc; border-radius:8px; font-size:1rem; width:100%; }
+  .busca input { flex:1; }
+  button, .btn { background:var(--vermelho); color:#fff; border:none; padding:10px 16px; border-radius:8px;
+                 font-size:1rem; cursor:pointer; text-decoration:none; display:inline-block; }
+  .btn-cinza { background:var(--cinza); }
+  .grade { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:16px; }
+  .card { background:#fff; border-radius:12px; overflow:hidden; box-shadow:0 2px 8px rgba(0,0,0,.08);
+          display:flex; flex-direction:column; }
+  .capa { height:140px; display:flex; align-items:center; justify-content:center; color:#fff;
+          font-weight:700; font-size:2.4rem; background:linear-gradient(135deg,var(--vermelho),#6a1b9a); }
+  .card .corpo { padding:14px; display:flex; flex-direction:column; gap:6px; flex:1; }
+  .card h3 { margin:0; font-size:1.05rem; }
+  .tag { background:#eee; border-radius:20px; padding:2px 10px; font-size:.8rem; width:fit-content; }
+  .preco { font-size:1.2rem; font-weight:700; color:var(--vermelho); margin-top:auto; }
+  .acoes { display:flex; gap:8px; margin-top:8px; }
+  form.bloco { background:#fff; padding:20px; border-radius:12px; max-width:480px; display:grid; gap:12px; }
+  table { width:100%; background:#fff; border-collapse:collapse; border-radius:12px; overflow:hidden; }
+  th, td { padding:12px; text-align:left; border-bottom:1px solid #eee; }
+  .aviso { padding:12px; border-radius:8px; margin-bottom:16px; }
+  .aviso.ok { background:#d8f3dc; } .aviso.erro { background:#ffd6d6; }
+  footer { text-align:center; color:var(--cinza); padding:30px 0; font-size:.9rem; }
+</style>
+</head>
+<body>
+<header>
+  <p class="logo">Manga<span>Shop</span> 📚</p>
+  <nav>
+    <a href="{{ url_for('home') }}">Catálogo ({{ qtdProdutos }})</a>
+    <a href="{{ url_for('cadastrar') }}">Cadastrar produto</a>
+    <a href="{{ url_for('carrinho') }}">Carrinho ({{ qtdCarrinho }})</a>
+  </nav>
+</header>
+<main>
+  {% with mensagens = get_flashed_messages(with_categories=true) %}
+    {% for categoria, texto in mensagens %}
+      <div class="aviso {{ categoria }}">{{ texto }}</div>
+    {% endfor %}
+  {% endwith %}
+  {{ conteudo|safe }}
+</main>
+<footer>© 2026 MangaShop — feito com Python + Flask</footer>
+</body>
+</html>
+"""
+
+PAGINA_HOME = """
+<form class="busca" method="get" action="{{ url_for('home') }}">
+  <input type="text" name="q" placeholder="Buscar mangá pelo nome..." value="{{ busca }}">
+  <button type="submit">Buscar</button>
+</form>
+{% if busca %}<p>Resultados para <b>{{ busca }}</b>: {{ lista|length }}</p>{% endif %}
+{% if lista %}
+<div class="grade">
+  {% for p in lista %}
+  <div class="card">
+    <div class="capa">{{ p.nome[0] }}</div>
+    <div class="corpo">
+      <h3>{{ p.nome }}</h3>
+      <span>{{ p.autor }}</span>
+      <span class="tag">{{ p.genero }}</span>
+      <div class="preco">{{ p.preco|brl }}</div>
+      <div class="acoes">
+        <a class="btn btn-cinza" href="{{ url_for('detalhe', idProduto=p.id) }}">Ver</a>
+        <a class="btn" href="{{ url_for('adicionarCarrinho', idProduto=p.id) }}">Comprar</a>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+  <p>Nenhum produto encontrado.</p>
+{% endif %}
+"""
+
+PAGINA_DETALHE = """
+<div class="card" style="max-width:520px">
+  <div class="capa">{{ p.nome[0] }}</div>
+  <div class="corpo">
+    <h2 style="margin:0">{{ p.nome }}</h2>
+    <span>Autor: {{ p.autor }}</span>
+    <span class="tag">{{ p.genero }}</span>
+    <div class="preco">{{ p.preco|brl }}</div>
+    <div class="acoes">
+      <a class="btn" href="{{ url_for('adicionarCarrinho', idProduto=p.id) }}">Adicionar ao carrinho</a>
+      <a class="btn btn-cinza" href="{{ url_for('home') }}">Voltar</a>
+    </div>
+  </div>
+</div>
+"""
+
+PAGINA_CADASTRO = """
+<h2>Cadastrar produto</h2>
+<form class="bloco" method="post">
+  <label>Nome do mangá
+    <input type="text" name="nome" value="{{ dados.nome }}" required>
+  </label>
+  <label>Autor
+    <input type="text" name="autor" value="{{ dados.autor }}" required>
+  </label>
+  <label>Gênero
+    <select name="genero">
+      {% for g in ['Shonen','Seinen','Shoujo','Josei','Suspense','Outro'] %}
+        <option {{ 'selected' if dados.genero == g }}>{{ g }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Preço (maior que zero)
+    <input type="number" step="0.01" name="preco" value="{{ dados.preco }}" required>
+  </label>
+  <button type="submit">Cadastrar</button>
+</form>
+"""
+
+PAGINA_CARRINHO = """
+<h2>Seu carrinho</h2>
+{% if itens %}
+<table>
+  <tr><th>Produto</th><th>Qtd</th><th>Subtotal</th><th></th></tr>
+  {% for i in itens %}
+  <tr>
+    <td>{{ i.produto.nome }}</td>
+    <td>{{ i.quantidade }}</td>
+    <td>{{ i.subtotal|brl }}</td>
+    <td><a href="{{ url_for('removerCarrinho', idProduto=i.produto.id) }}">Remover</a></td>
+  </tr>
+  {% endfor %}
+  <tr><td colspan="2"><b>Total</b></td><td colspan="2"><b>{{ total|brl }}</b></td></tr>
+</table>
+<div class="acoes" style="margin-top:16px">
+  <a class="btn" href="{{ url_for('finalizar') }}">Finalizar compra</a>
+  <a class="btn btn-cinza" href="{{ url_for('limparCarrinho') }}">Esvaziar</a>
+</div>
+{% else %}
+  <p>Seu carrinho está vazio.</p>
+  <a class="btn" href="{{ url_for('home') }}">Ver catálogo</a>
+{% endif %}
+"""
+
+
+def pagina(titulo, template, **contexto):
+    conteudo = render_template_string(template, **contexto)
+    return render_template_string(BASE, titulo=titulo, conteudo=conteudo)
+
+
+# ---------------------------------------------------------------------------
+# ROTAS
+# ---------------------------------------------------------------------------
+@app.route("/")
+def home():
+    busca = request.args.get("q", "").strip()
+    lista = buscarProdutosPorNome(busca) if busca else produtos
+    return pagina("Catálogo", PAGINA_HOME, lista=lista, busca=busca)
+
+
+@app.route("/produto/<int:idProduto>")
+def detalhe(idProduto):
+    produto = buscarProdutoPorId(idProduto)
+    if produto is None:
+        flash("Produto não encontrado.", "erro")
+        return redirect(url_for("home"))
+    return pagina(produto["nome"], PAGINA_DETALHE, p=produto)
+
+
+@app.route("/cadastrar", methods=["GET", "POST"])
+def cadastrar():
+    dados = {"nome": "", "autor": "", "genero": "Shonen", "preco": ""}
+
+    if request.method == "POST":
+        dados["nome"] = request.form.get("nome", "").strip()
+        dados["autor"] = request.form.get("autor", "").strip()
+        dados["genero"] = request.form.get("genero", "Outro")
+        dados["preco"] = request.form.get("preco", "")
+
+        try:
+            preco = float(dados["preco"])
+        except ValueError:
+            preco = 0
+
+        if not dados["nome"] or not dados["autor"]:
+            flash("Preencha o nome e o autor.", "erro")
+        elif preco <= 0:
+            flash("Preço inválido. Digite um valor maior que zero.", "erro")
+        else:
+            produtos.append({
+                "id": proximoId(),
+                "nome": dados["nome"],
+                "autor": dados["autor"],
+                "genero": dados["genero"],
+                "preco": preco,
+            })
+            flash("Produto cadastrado com sucesso!", "ok")
+            return redirect(url_for("home"))
+
+    return pagina("Cadastrar produto", PAGINA_CADASTRO, dados=dados)
+
+
+@app.route("/carrinho")
+def carrinho():
+    itens, total = itensDoCarrinho()
+    return pagina("Carrinho", PAGINA_CARRINHO, itens=itens, total=total)
+
+
+@app.route("/carrinho/adicionar/<int:idProduto>")
+def adicionarCarrinho(idProduto):
+    if buscarProdutoPorId(idProduto) is None:
+        flash("Produto não encontrado.", "erro")
+        return redirect(url_for("home"))
+    cesta = obterCarrinho()
+    chave = str(idProduto)
+    cesta[chave] = cesta.get(chave, 0) + 1
+    session.modified = True
+    flash("Produto adicionado ao carrinho!", "ok")
+    return redirect(request.referrer or url_for("home"))
+
+
+@app.route("/carrinho/remover/<int:idProduto>")
+def removerCarrinho(idProduto):
+    obterCarrinho().pop(str(idProduto), None)
+    session.modified = True
+    return redirect(url_for("carrinho"))
+
+
+@app.route("/carrinho/limpar")
+def limparCarrinho():
+    session["carrinho"] = {}
+    return redirect(url_for("carrinho"))
+
+
+@app.route("/finalizar")
+def finalizar():
+    itens, total = itensDoCarrinho()
+    if not itens:
+        flash("Seu carrinho está vazio.", "erro")
+        return redirect(url_for("carrinho"))
+    session["carrinho"] = {}
+    flash(f"Compra finalizada! Total: {formatarReal(total)}. Obrigado!", "ok")
+    return redirect(url_for("home"))
+
+
+# ---------------------------------------------------------------------------
+if __name__ == "__main__":
+    app.run(debug=True)
